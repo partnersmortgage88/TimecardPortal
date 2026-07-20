@@ -343,6 +343,25 @@ td .mono{font-size:12.5px}
 
 
 
+
+/* ══════════════ PAYROLL LEDGER ══════════════ */
+.pay-list{display:flex;flex-direction:column;gap:10px}
+.pay-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 16px;border-radius:var(--r-md);background:var(--panel);border:1px solid var(--line);animation:rise .5s var(--ease) both}
+.pay-row .pic{width:38px;height:38px;border-radius:12px;background:rgba(255,172,39,.14);border:1px solid rgba(255,172,39,.4);display:grid;place-items:center;color:var(--amber);flex-shrink:0}
+.pay-row .pmain{flex:1;min-width:180px}
+.pay-row .pt{font-weight:600;font-size:13.5px}
+.pay-row .ps{font-size:12px;color:var(--muted);margin-top:2px}
+.pay-row .pn{font-size:12px;color:var(--muted);font-style:italic;margin-top:4px}
+.pay-row .ptot{font-weight:700;color:var(--amber);font-variant-numeric:tabular-nums;white-space:nowrap;font-size:14px}
+.pay-emps{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;width:100%}
+.pay-emps .tag{font-size:11px}
+.pb-list{display:flex;flex-direction:column;max-height:220px;overflow-y:auto}
+.pb-row{display:flex;justify-content:space-between;gap:12px;font-size:13.5px;padding:9px 2px;border-bottom:1px solid var(--line)}
+.pb-row:last-child{border-bottom:none}
+.pb-row b{font-variant-numeric:tabular-nums;color:var(--teal)}
+.pb-total{display:flex;justify-content:space-between;font-weight:700;font-size:14px;padding:10px 2px 0}
+.pb-total b{color:var(--amber);font-variant-numeric:tabular-nums}
+
 /* ══════════════ THEME CROSSFADE ══════════════ */
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.5s;animation-timing-function:cubic-bezier(.22,1,.36,1)}
 body.theming,body.theming *,body.theming *::before,body.theming *::after{
@@ -595,6 +614,12 @@ body.light .sess.active-row{background:rgba(0,145,156,.06);border-color:rgba(0,1
       <div class="now-strip" id="nowStrip"></div>
     </div>
 
+    <div class="panel card rise" id="payPanel" style="animation-delay:.12s">
+      <h3>Payroll <button class="btn sm primary" id="btnRunPay">+ Mark payroll run</button></h3>
+      <div class="chip" id="unpaidChip" style="align-self:flex-start"><span class="dot warn"></span><span id="unpaidTxt">—</span></div>
+      <div class="pay-list" id="payList"></div>
+    </div>
+
     <div class="filterbar card rise" style="animation-delay:.14s">
       <div class="field"><label>Employee</label><select class="input" id="fEmp"><option value="all">All employees</option></select></div>
       <div class="field"><label>From</label><input type="date" class="input" id="fFrom"></div>
@@ -699,8 +724,9 @@ function loadDB(){
     try { db = JSON.parse(raw); } catch(e){ db = null; }
   }
   if (!db || !db.employees){
-    db = { employees: [], sessions: [] };
+    db = { employees: [], sessions: [], payrolls: [] };
   }
+  if (!db.payrolls) db.payrolls = [];
   // Seed the first real profile: Ethan Bliss (sets his own PIN on first login)
   if (db.employees.length === 0){
     db.employees.push({ id: 'emp-ethan-bliss', name: 'Ethan Bliss', pin: null, active: true, createdAt: Date.now() });
@@ -746,17 +772,19 @@ function setSync(state){
   else { dot.className = 'dot'; txt.textContent = 'Local only'; }
 }
 function dbToMap(){
-  var out = { employees: {}, sessions: {} };
+  var out = { employees: {}, sessions: {}, payrolls: {} };
   var i;
   for (i = 0; i < db.employees.length; i++) out.employees[db.employees[i].id] = db.employees[i];
   for (i = 0; i < db.sessions.length; i++) out.sessions[db.sessions[i].id] = db.sessions[i];
+  for (i = 0; i < db.payrolls.length; i++) out.payrolls[db.payrolls[i].id] = db.payrolls[i];
   return out;
 }
 function mapToDb(val){
-  var next = { employees: [], sessions: [] };
+  var next = { employees: [], sessions: [], payrolls: [] };
   var k;
   var emps = (val && val.employees) || {};
   var sess = (val && val.sessions) || {};
+  var pays = (val && val.payrolls) || {};
   for (k in emps){
     if (!emps.hasOwnProperty(k)) continue;
     var e = emps[k];
@@ -771,6 +799,15 @@ function mapToDb(val){
     if (!s || !s.id || !s.in || !s.empId) continue; // ignore partial records
     if (s.out === undefined) s.out = null;          // active session
     next.sessions.push(s);
+  }
+  for (k in pays){
+    if (!pays.hasOwnProperty(k)) continue;
+    var p = pays[k];
+    if (!p || !p.id || !p.at || !p.to) continue;   // ignore partial records
+    if (p.from === undefined) p.from = 0;
+    if (p.note === undefined) p.note = '';
+    if (!p.totals) p.totals = {};
+    next.payrolls.push(p);
   }
   next.employees.sort(function(a, b){ return (a.createdAt || 0) - (b.createdAt || 0); });
   return next;
@@ -850,6 +887,17 @@ function applySnapshot(val){
       cloud.ref.child('employees/' + le.id).set(le);
     }
   }
+  for (i = 0; i < db.payrolls.length; i++){
+    var lp = db.payrolls[i];
+    found = false;
+    for (j = 0; j < cloudDb.payrolls.length; j++){
+      if (cloudDb.payrolls[j].id === lp.id){ found = true; break; }
+    }
+    if (!found && lp.at > last){
+      cloudDb.payrolls.push(lp);
+      cloud.ref.child('payrolls/' + lp.id).set(lp);
+    }
+  }
   db = cloudDb;
   reconcileActives();
   saveDB();
@@ -896,6 +944,8 @@ function cloudSetSess(s){ if (cloud.on) cloud.ref.child('sessions/' + s.id).set(
 function cloudSetSessOut(id, out){ if (cloud.on) cloud.ref.child('sessions/' + id + '/out').set(out); }
 function cloudUpdateSess(id, fields){ if (cloud.on) cloud.ref.child('sessions/' + id).update(fields); }
 function cloudDelSess(id){ if (cloud.on) cloud.ref.child('sessions/' + id).remove(); }
+function cloudSetPay(p){ if (cloud.on) cloud.ref.child('payrolls/' + p.id).set(p); }
+function cloudDelPay(id){ if (cloud.on) cloud.ref.child('payrolls/' + id).remove(); }
 function cloudDelEmp(id, sessIds){
   if (!cloud.on) return;
   var u = {};
@@ -1493,6 +1543,7 @@ function renderAdmin(){
   $('stSessions').textContent = String(sessions.length);
 
   renderNowStrip();
+  renderPayroll();
   renderTeamTable(sessions);
   renderDayTable(sessions);
   renderEntryTable(sessions);
@@ -1596,6 +1647,141 @@ function renderEntryTable(sessions){
   $('entryTable').querySelector('tbody').innerHTML = html;
 }
 
+/* ═══════════ PAYROLL LEDGER ═══════════ */
+function lastPayrollTo(){
+  var m = 0;
+  for (var i = 0; i < db.payrolls.length; i++){
+    if (db.payrolls[i].to > m) m = db.payrolls[i].to;
+  }
+  return m;
+}
+function completedBetween(fromMs, toMs){
+  var out = [];
+  for (var i = 0; i < db.sessions.length; i++){
+    var s = db.sessions[i];
+    if (!s.out) continue;                       // active sessions roll to the next run
+    if (fromMs !== null && s.in < fromMs) continue;
+    if (toMs !== null && s.in > toMs) continue;
+    out.push(s);
+  }
+  return out;
+}
+function payrollBreakdown(list){
+  var totals = {}, order = [], totalMs = 0;
+  for (var i = 0; i < list.length; i++){
+    var s = list[i];
+    var dur = sessionDur(s);
+    totalMs += dur;
+    if (!totals[s.empId]){
+      var e = getEmp(s.empId);
+      totals[s.empId] = { name: e ? e.name : 'Removed employee', ms: 0 };
+      order.push(s.empId);
+    }
+    totals[s.empId].ms += dur;
+  }
+  return { totals: totals, order: order, totalMs: totalMs, count: list.length };
+}
+function isoDay(ms){
+  var d = new Date(ms);
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function openRunPayroll(){
+  var lastTo = lastPayrollTo();
+  var defFrom = lastTo ? isoDay(lastTo + 1) : '';
+  var defTo = isoDay(Date.now());
+  openModal(
+    '<h2>Mark payroll run</h2>' +
+    '<div class="msg">Records that you ran payroll for the period below. Active (still running) sessions are excluded and roll into the next run.</div>' +
+    '<div class="grid2">' +
+      '<div class="field"><label>Period from</label><input type="date" class="input" id="pFrom" value="' + defFrom + '"></div>' +
+      '<div class="field"><label>Period to</label><input type="date" class="input" id="pTo" value="' + defTo + '"></div>' +
+    '</div>' +
+    '<div class="pb-list" id="pbList"></div>' +
+    '<div class="pb-total"><span>Total</span><b id="pbTotal">0h 0m</b></div>' +
+    '<div class="field"><label>Note (optional)</label><input type="text" class="input" id="pNote" placeholder="e.g. Paid via ADP, check #204" maxlength="120"></div>' +
+    '<div class="row">' +
+      '<button class="btn ghost" id="mCancel">Cancel</button>' +
+      '<button class="btn warn" id="mSave">Record payroll run</button>' +
+    '</div>'
+  );
+  var current = null;
+  function recompute(){
+    var fromMs = parseDateInput($('pFrom').value, false);
+    var toMs = parseDateInput($('pTo').value, true);
+    var bd = payrollBreakdown(completedBetween(fromMs, toMs));
+    current = { fromMs: fromMs, toMs: toMs, bd: bd };
+    var html = '';
+    for (var i = 0; i < bd.order.length; i++){
+      var t = bd.totals[bd.order[i]];
+      html += '<div class="pb-row"><span>' + esc(t.name) + '</span><b>' + fmtDur(t.ms) + '</b></div>';
+    }
+    if (!html) html = '<div class="empty" style="padding:16px">No completed sessions in this period.</div>';
+    $('pbList').innerHTML = html;
+    $('pbTotal').textContent = fmtDur(bd.totalMs);
+  }
+  $('pFrom').addEventListener('change', recompute);
+  $('pTo').addEventListener('change', recompute);
+  recompute();
+  $('mCancel').onclick = closeModal;
+  $('mSave').onclick = function(){
+    if (!current || current.bd.count === 0){
+      toast('No completed hours in this period', 'bad');
+      return;
+    }
+    if (current.toMs === null){
+      toast('Pick a period end date', 'bad');
+      return;
+    }
+    var p = {
+      id: uid(),
+      at: Date.now(),
+      from: current.fromMs === null ? 0 : current.fromMs,
+      to: current.toMs,
+      totalMs: current.bd.totalMs,
+      count: current.bd.count,
+      note: $('pNote').value.trim(),
+      totals: current.bd.totals
+    };
+    db.payrolls.push(p);
+    saveDB(); cloudSetPay(p); closeModal(); renderAdmin();
+    toast('Payroll run recorded — ' + fmtDur(p.totalMs) + ' across ' + p.count + ' sessions', 'good');
+  };
+}
+function renderPayroll(){
+  // unpaid tracker: completed hours since the last run's period end
+  var lastTo = lastPayrollTo();
+  var unpaidList = completedBetween(lastTo ? lastTo + 1 : null, null);
+  var unpaid = 0;
+  for (var u = 0; u < unpaidList.length; u++) unpaid += sessionDur(unpaidList[u]);
+  $('unpaidTxt').textContent = lastTo
+    ? fmtDur(unpaid) + ' unpaid since ' + fmtDate(new Date(lastTo))
+    : (db.payrolls.length ? fmtDur(unpaid) + ' unpaid' : fmtDur(unpaid) + ' unpaid — no runs recorded yet');
+
+  var runs = db.payrolls.slice().sort(function(a, b){ return b.at - a.at; });
+  var html = '';
+  for (var i = 0; i < runs.length; i++){
+    var p = runs[i];
+    var emps = '';
+    for (var k in p.totals){
+      if (!p.totals.hasOwnProperty(k)) continue;
+      emps += '<span class="tag">' + esc(p.totals[k].name) + ' · ' + fmtDur(p.totals[k].ms) + '</span>';
+    }
+    html += '<div class="pay-row" style="animation-delay:' + (i * 0.04) + 's">' +
+      '<div class="pic"><svg width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M5 12.5l4.6 4.6L19 7.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
+      '<div class="pmain">' +
+        '<div class="pt">Ran ' + fmtDateFull(new Date(p.at)) + ' · ' + fmtClock(new Date(p.at)) + '</div>' +
+        '<div class="ps">Covers ' + (p.from ? fmtDate(new Date(p.from)) : 'the beginning') + ' → ' + fmtDate(new Date(p.to)) + ' · ' + p.count + ' session' + (p.count === 1 ? '' : 's') + '</div>' +
+        (p.note ? '<div class="pn">\u201C' + esc(p.note) + '\u201D</div>' : '') +
+      '</div>' +
+      '<div class="ptot">' + fmtDur(p.totalMs) + '</div>' +
+      '<button class="btn sm danger" data-act="delpay" data-id="' + p.id + '">Delete</button>' +
+      (emps ? '<div class="pay-emps">' + emps + '</div>' : '') +
+    '</div>';
+  }
+  if (!html) html = '<div class="empty">No payroll runs yet. When you pay out hours, mark it here and it goes on the ledger.</div>';
+  $('payList').innerHTML = html;
+}
+
 /* ── admin actions ── */
 function findSession(id){
   for (var i = 0; i < db.sessions.length; i++){
@@ -1654,6 +1840,23 @@ function adminAction(act, id){
       db.sessions = db.sessions.filter(function(x){ return x.id !== id; });
       saveDB(); cloudDelSess(id); renderAdmin();
       toast('Entry deleted', 'good');
+    });
+  }
+  if (act === 'delpay'){
+    var pr = null;
+    for (var pi = 0; pi < db.payrolls.length; pi++){
+      if (db.payrolls[pi].id === id){ pr = db.payrolls[pi]; break; }
+    }
+    if (!pr) return;
+    confirmModal({
+      title: 'Delete payroll record?',
+      msg: 'Removes the ledger entry from ' + fmtDateFull(new Date(pr.at)) + ' (' + fmtDur(pr.totalMs) + '). The hours themselves are untouched — they\u2019ll show as unpaid again.',
+      yes: 'Delete record',
+      danger: true
+    }, function(){
+      db.payrolls = db.payrolls.filter(function(x){ return x.id !== id; });
+      saveDB(); cloudDelPay(id); renderAdmin();
+      toast('Payroll record deleted', 'good');
     });
   }
   if (act === 'editsess'){
@@ -1935,6 +2138,7 @@ $('btnAdminLogout').addEventListener('click', function(){
   renderLogin(); show('scr-login');
 });
 $('btnAddEmp').addEventListener('click', openAddEmployee);
+$('btnRunPay').addEventListener('click', openRunPayroll);
 $('btnMyCard').addEventListener('click', openCard);
 $('cardBack').addEventListener('click', function(){ renderEmp(); show('scr-emp'); });
 $('btnPDF').addEventListener('click', exportPDF);
